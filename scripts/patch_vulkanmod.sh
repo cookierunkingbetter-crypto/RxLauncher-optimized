@@ -1,53 +1,64 @@
-#!/bin/bash
-set -e
+#!/data/data/com.termux/files/usr/bin/bash
+set -euo pipefail
 
-copy_libs() {
-  echo "# Copying libraries for $1"
-
-  # Extract natives
-  mkdir -p linux/$1/org/lwjgl/{shaderc,vma}
-  wget -q https://nightly.link/PojavLauncherTeam/lwjgl3/workflows/build-android/3.3.1/lwjgl3-android-natives-$1.zip
-  unzip lwjgl3-android-natives-$1.zip libshaderc.so liblwjgl_vma.so; rm lwjgl3-android-natives-$1.zip
-  mv libshaderc.so linux/$1/org/lwjgl/shaderc/
-  mv liblwjgl_vma.so linux/$1/org/lwjgl/vma/
-
-  # Overwrite natives
-  zip -gr META-INF/jars/lwjgl-shaderc-3.3.1-natives-linux.jar linux/$1/org/lwjgl/shaderc
-  zip -gr META-INF/jars/lwjgl-vma-3.3.1-natives-linux.jar linux/$1/org/lwjgl/vma
-
-  # Cleanup
-  rm -r linux
-}
-
-if [ -z "$1" ]  || [ -z "$2" ] ; then
-  echo "Usage: $0 /path/to/VulkanMod.jar [architectures...]"
-  echo "Valid architectures: arm64 arm32 x64 x86"
-  exit 1
+# Verifica argumentos (Padrão: arm64 se não especificado)
+if [ -z "${1:-}" ]; then
+    echo "Uso: $0 /caminho/para/VulkanMod.jar [arquitetura (padrão: arm64)]"
+    exit 1
 fi
 
-export TMPDIR=$TMPDIR/vkmodpatch
-rm -rf $TMPDIR; mkdir $TMPDIR; cd $TMPDIR
-unzip $1 'META-INF/jars/lwjgl-*-3.3.1-natives-linux.jar' META-INF/jars/lwjgl-vulkan-3.3.1.jar
+# Converte o caminho do JAR para absoluto antes de mudar de diretório
+JAR_PATH="$(realpath "$1")"
+shift
+ARCHS=("${@:-arm64}") # Assume arm64 por padrão no RX Launcher
 
-# Overwrite lwjgl-vulkan.jar
-unzip META-INF/jars/lwjgl-vulkan-3.3.1.jar 'META-INF/*' fabric.mod.json -d lwjgl-vulkan
-wget -q https://nightly.link/PojavLauncherTeam/lwjgl3/workflows/build-android/3.3.1/lwjgl3-android-modules.zip
-unzip lwjgl3-android-modules.zip lwjgl-vulkan/lwjgl-vulkan.jar; rm lwjgl3-android-modules.zip
-mv lwjgl-vulkan/lwjgl-vulkan.jar META-INF/jars/lwjgl-vulkan-3.3.1.jar
-(cd lwjgl-vulkan && zip -r ../META-INF/jars/lwjgl-vulkan-3.3.1.jar META-INF fabric.mod.json)
-rm -r lwjgl-vulkan
+if [ ! -f "$JAR_PATH" ]; then
+    echo "Erro: Arquivo não encontrado em $JAR_PATH"
+    exit 1
+fi
 
-# Process every arch
-for arg in "$@"; do
-  if [ "$arg" != "$1" ]; then
-    copy_libs $arg
-  fi
+# Cria diretório temporário seguro dentro do cache do app/Termux
+WORK_DIR="$(mktemp -d -t vkmodpatch.XXXXXX)"
+trap 'rm -rf "$WORK_DIR"' EXIT
+cd "$WORK_DIR"
+
+echo "# Extraindo arquivos originais do VulkanMod..."
+unzip -q "$JAR_PATH" 'META-INF/jars/lwjgl-*-natives-linux.jar' 'META-INF/jars/lwjgl-vulkan-*.jar'
+
+# Detecta automaticamente a versão do LWJGL presente no mod (3.3.1, 3.3.2, 3.3.3, etc.)
+VULKAN_JAR=$(ls META-INF/jars/lwjgl-vulkan-*.jar | head -n 1)
+SHADERC_NATIVES=$(ls META-INF/jars/lwjgl-shaderc-*-natives-linux.jar | head -n 1)
+VMA_NATIVES=$(ls META-INF/jars/lwjgl-vma-*-natives-linux.jar | head -n 1)
+
+echo "# Atualizando lwjgl-vulkan..."
+mkdir -p lwjgl-vulkan
+unzip -q "$VULKAN_JAR" 'META-INF/*' fabric.mod.json -d lwjgl-vulkan
+wget -q --show-progress "https://nightly.link/PojavLauncherTeam/lwjgl3/workflows/build-android/3.3.1/lwjgl3-android-modules.zip"
+unzip -q lwjgl3-android-modules.zip lwjgl-vulkan/lwjgl-vulkan.jar
+rm lwjgl3-android-modules.zip
+
+mv lwjgl-vulkan/lwjgl-vulkan.jar "$VULKAN_JAR"
+(cd lwjgl-vulkan && zip -qr "../$VULKAN_JAR" META-INF fabric.mod.json)
+rm -rf lwjgl-vulkan
+
+# Copia as bibliotecas nativas para as arquiteturas escolhidas
+for ARCH in "${ARCHS[@]}"; do
+    echo "# Baixando e aplicando nativos para: $ARCH"
+    mkdir -p "linux/$ARCH/org/lwjgl/"{shaderc,vma}
+    
+    wget -q --show-progress "https://nightly.link"
+    unzip -q "lwjgl3-android-natives-$ARCH.zip" libshaderc.so liblwjgl_vma.so
+    rm "lwjgl3-android-natives-$ARCH.zip"
+    
+    mv libshaderc.so "linux/$ARCH/org/lwjgl/shaderc/"
+    mv liblwjgl_vma.so "linux/$ARCH/org/lwjgl/vma/"
+    
+    zip -qgr "$SHADERC_NATIVES" "linux/$ARCH/org/lwjgl/shaderc"
+    zip -qgr "$VMA_NATIVES" "linux/$ARCH/org/lwjgl/vma"
+    rm -rf linux
 done
 
-# Package everything back
-zip -gr $1 META-INF
+echo "# Reempacotando o VulkanMod.jar..."
+zip -qgr "$JAR_PATH" META-INF
 
-# Cleanup
-rm -rf $TMPDIR
-
-echo "Done"
+echo "Concluído! Mod otimizado e pronto para o RX Launcher."
